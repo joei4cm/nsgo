@@ -93,7 +93,7 @@ The test's private clipboard models `ReadClipboardItems`, `WriteClipboardItems` 
 
 ## Tests without the network
 
-Use `app.AppleSignIn` or `app.PurchaseAnswer` when a test needs to answer Sign in with Apple or a purchase. The hooks receive `nsgotest.AppleSignInRequest` and `nsgotest.PurchaseRequest` records. [Services](https://nsgo.dev/docs/services.md)
+Use `app.AuthAnswer`, `app.AppleSignIn` or `app.PurchaseAnswer` when a test needs to answer a sign-in session, Sign in with Apple or a purchase. The hooks receive the `nsgotest.AuthSession`, `AppleSignInRequest` and `PurchaseRequest` records, and the auth answer returns the callback the provider would redirect to, or `core.AuthCancelled` for a user who closes it; without one the session waits for the app to cancel it or its timeout to pass. [Services](https://nsgo.dev/docs/services.md)
 
 Keep a test off the network and disk the user owns: inject the fetcher or the `http.Client` into the component, and serve its answers from `nsgotest.NewHTTPTransport`, whose routes answer in-process with no listener — `net/http/httptest` also serves one, but its listener keeps it off `-target web` — and give storage and secrets through `nsgotest.Storage` and `nsgotest.Secrets`, so no test reaches the machine's keychain. A resource's loading and error states are then tested by answering slowly or with an error.
 
