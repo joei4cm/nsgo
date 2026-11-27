@@ -212,9 +212,9 @@ func Locale() (tag string, rtl bool) {
 	return tag, rtl
 }
 
-// userLanguage returns the user's first preferred language from their
-// global defaults, when the app's own AppleLanguages is unset or the one
-// PinLanguage wrote; "" otherwise, or outside a bundle.
+// userLanguage returns the language the user chose for the app in System
+// Settings when there is one, and else their first preferred language
+// from their global defaults; "" outside a bundle.
 func userLanguage() string {
 	id := objc.ID(Class("NSBundle")).Send(sel("mainBundle")).Send(sel("bundleIdentifier"))
 	if id == 0 {
@@ -222,11 +222,17 @@ func userLanguage() string {
 	}
 	defaults := objc.ID(Class("NSUserDefaults")).Send(sel("standardUserDefaults"))
 	if domain := defaults.Send(sel("persistentDomainForName:"), id); domain != 0 {
-		if langs := domain.Send(selObjectForKey, NSString(appleLanguagesKey)); langs != 0 && objc.Send[uint](langs, selCount) > 0 {
-			pinned := GoString(domain.Send(selObjectForKey, NSString(pinnedLanguageKey)))
-			if GoString(langs.Send(selObjectAtIndex, uint(0))) != pinned {
-				return ""
+		var chosen string
+		count := 0
+		if langs := domain.Send(selObjectForKey, NSString(appleLanguagesKey)); langs != 0 {
+			count = int(objc.Send[uint](langs, selCount))
+			if count > 0 {
+				chosen = GoString(langs.Send(selObjectAtIndex, uint(0)))
 			}
+		}
+		pinned := GoString(domain.Send(selObjectForKey, NSString(pinnedLanguageKey)))
+		if userLangs(pinned, chosen, count) {
+			return chosen
 		}
 	}
 	global := defaults.Send(sel("persistentDomainForName:"), NSString("NSGlobalDomain"))
@@ -329,18 +335,69 @@ func KeyNames(name string, flags uint) []string {
 
 // The defaults keys of a language the app forces: AppleLanguages, which
 // the system reads as the app launches, as System Settings' language of
-// an app sets it, and NSGoLanguage, what NSGo last wrote there.
+// an app sets it; NSGoLanguage, what NSGo last wrote there; and
+// NSGoSavedLanguages, the AppleLanguages the user had when a pin replaced
+// them, given back when the pin lifts.
 const (
 	appleLanguagesKey = "AppleLanguages"
 	pinnedLanguageKey = "NSGoLanguage"
+	savedLanguagesKey = "NSGoSavedLanguages"
 )
+
+// userLangs reports whether a bundle's AppleLanguages are the user's own
+// choice rather than the one language a pin wrote: chosen is the array's
+// first language, count how many it holds, pinned what NSGoLanguage
+// holds. A pin writes a single language, so a first language other than
+// the pinned one, or more than one, is the user's — a per-app choice of
+// System Settings, or one changed there while pinned.
+func userLangs(pinned, chosen string, count int) bool {
+	return count > 0 && (chosen != pinned || count > 1)
+}
+
+// pinIntact reports whether a bundle's AppleLanguages still hold exactly
+// the pin: the pinned language alone, as PinLanguage wrote it.
+func pinIntact(pinned, chosen string, count int) bool {
+	return pinned != "" && count == 1 && chosen == pinned
+}
+
+// pinPlan is what PinLanguage does to the bundle's defaults, decided from
+// what they hold: lang is the language to force, "" to let them follow
+// the user's again; pinned is NSGoLanguage, chosen the first of the
+// bundle's AppleLanguages and count how many it holds (0 when unset).
+// write pins lang; keep saves the user's own AppleLanguages under
+// NSGoSavedLanguages before the pin overwrites them; restore says the
+// unpin finds the pin intact and gives the saved languages back (or takes
+// the key off when none were saved); remove takes AppleLanguages off;
+// leave keeps a choice the user made while pinned.
+type pinPlan struct {
+	write   bool
+	keep    bool
+	restore bool
+	remove  bool
+	leave   bool
+}
+
+// pinPlanFor decides from the bundle's defaults what PinLanguage(lang) does.
+func pinPlanFor(lang, pinned, chosen string, count int) pinPlan {
+	var p pinPlan
+	p.write = lang != "" && (lang != pinned || lang != chosen)
+	p.keep = p.write && userLangs(pinned, chosen, count)
+	if lang == "" && pinned != "" {
+		p.restore = pinIntact(pinned, chosen, count)
+		p.leave = userLangs(pinned, chosen, count)
+		p.remove = !p.restore && !p.leave
+	}
+	return p
+}
 
 // PinLanguage keeps lang, the language the app forces, for what the
 // system says in the app from its next launch: the bundle's name in the
 // menu bar, the items it adds to menus, its panels and its controls'
 // words, which follow the languages of the launch and not the app's.
-// "" lets them follow the user's languages again, unless the user chose
-// the app's language in System Settings since. A pseudo locale has no
+// "" lets them follow the user's languages again. A pin keeps the
+// AppleLanguages the user chose for the app, if any, under
+// NSGoSavedLanguages and the unpin gives them back, unless the user
+// changed them in System Settings meanwhile. A pseudo locale has no
 // localization of the system's, and pins nothing; neither does a process
 // outside a bundle.
 func PinLanguage(lang string) {
@@ -352,22 +409,39 @@ func PinLanguage(lang string) {
 		return
 	}
 	defaults := objc.ID(Class("NSUserDefaults")).Send(sel("standardUserDefaults"))
+	var domain objc.ID
+	var langs objc.ID
 	var pinned, chosen string
-	if domain := defaults.Send(sel("persistentDomainForName:"), id); domain != 0 {
+	count := 0
+	if domain = defaults.Send(sel("persistentDomainForName:"), id); domain != 0 {
 		pinned = GoString(domain.Send(selObjectForKey, NSString(pinnedLanguageKey)))
-		if langs := domain.Send(selObjectForKey, NSString(appleLanguagesKey)); langs != 0 && objc.Send[uint](langs, selCount) > 0 {
-			chosen = GoString(langs.Send(selObjectAtIndex, uint(0)))
+		if langs = domain.Send(selObjectForKey, NSString(appleLanguagesKey)); langs != 0 {
+			count = int(objc.Send[uint](langs, selCount))
+			if count > 0 {
+				chosen = GoString(langs.Send(selObjectAtIndex, uint(0)))
+			}
 		}
 	}
-	switch {
-	case lang != "" && (lang != pinned || lang != chosen):
-		langs := objc.ID(Class("NSArray")).Send(sel("arrayWithObject:"), NSString(lang))
-		defaults.Send(sel("setObject:forKey:"), langs, NSString(appleLanguagesKey))
+	p := pinPlanFor(lang, pinned, chosen, count)
+	if p.keep {
+		defaults.Send(sel("setObject:forKey:"), langs, NSString(savedLanguagesKey))
+	}
+	if p.write {
+		pinnedLangs := objc.ID(Class("NSArray")).Send(sel("arrayWithObject:"), NSString(lang))
+		defaults.Send(sel("setObject:forKey:"), pinnedLangs, NSString(appleLanguagesKey))
 		defaults.Send(sel("setObject:forKey:"), NSString(lang), NSString(pinnedLanguageKey))
-	case lang == "" && pinned != "":
-		if chosen == pinned {
+	}
+	if p.restore || p.remove || p.leave {
+		if p.restore {
+			if saved := domain.Send(selObjectForKey, NSString(savedLanguagesKey)); saved != 0 {
+				defaults.Send(sel("setObject:forKey:"), saved, NSString(appleLanguagesKey))
+			} else {
+				defaults.Send(sel("removeObjectForKey:"), NSString(appleLanguagesKey))
+			}
+		} else if p.remove {
 			defaults.Send(sel("removeObjectForKey:"), NSString(appleLanguagesKey))
 		}
+		defaults.Send(sel("removeObjectForKey:"), NSString(savedLanguagesKey))
 		defaults.Send(sel("removeObjectForKey:"), NSString(pinnedLanguageKey))
 	}
 }
