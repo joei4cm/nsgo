@@ -66,6 +66,9 @@ func runExtension(ctx context.Context, name string, args []string) (int, bool, e
 	if err != nil || !ok {
 		return 0, false, err
 	}
+	// A tool that is not built yet compiles first and says nothing while it
+	// does, so nsgo says what it runs before the extension starts.
+	event("running %s", ext.source())
 	code, err := runChild(ext.command(args))
 	if err != nil {
 		return 0, true, fmt.Errorf("%s: %w", name, err)

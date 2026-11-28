@@ -355,6 +355,11 @@ func main() {
 			os.Exit(code)
 		}
 		if err == nil {
+			// The name is neither a built-in command nor an extension nsgo
+			// found, so it says how an extension runs before the usage.
+			if validCommandName(cmd) {
+				fail("%s is not a built-in command: it runs as an extension, a tool whose command name is %s in the module's go.mod, or nsgo-%s on PATH", cmd, cmd, cmd)
+			}
 			usage()
 		}
 	}

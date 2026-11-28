@@ -86,6 +86,9 @@ func TestExtensionOnPath(t *testing.T) {
 	if code != 4 || !strings.Contains(out, `demo ["a" "-b" "--" "c d"] version=`) {
 		t.Fatalf("exit %d, output %s; want the demo's arguments unchanged and exit 4", code, out)
 	}
+	if want := "running " + filepath.Join(bin, "nsgo-demo"); !strings.Contains(out, want) {
+		t.Fatalf("output %s does not say %q", out, want)
+	}
 }
 
 func TestBuiltinCommandsWinOverExtensions(t *testing.T) {
@@ -106,6 +109,13 @@ func TestNoExtensionPrintsUsage(t *testing.T) {
 		if code != 2 || !strings.Contains(out, "usage:") || strings.Contains(out, "extensions:") {
 			t.Fatalf("%s: exit %d, output %s; want the usage without extensions and exit 2", name, code, out)
 		}
+	}
+}
+
+func TestUnknownCommandNamesTheExtensionWay(t *testing.T) {
+	out, code := runNsgo(t, t.TempDir(), t.TempDir(), nil, "nosuch")
+	if code != 2 || !strings.Contains(out, "nosuch is not a built-in command") || !strings.Contains(out, "nsgo-nosuch on PATH") {
+		t.Fatalf("exit %d, output %s; want the extension way named", code, out)
 	}
 }
 
@@ -143,6 +153,9 @@ func main() {
 	if code != 3 || !strings.Contains(out, `tool ["a" "b"] extension=1`) {
 		t.Fatalf("exit %d, output %s; want the module's tool with its arguments and exit 3", code, out)
 	}
+	if want := "running go tool example.com/demo/cmd/demo"; !strings.Contains(out, want) {
+		t.Fatalf("output %s does not say %q", out, want)
+	}
 	// go tool vet alone runs Go's vet; nsgo vet runs the module's.
 	if out, code := runNsgo(t, dir, path, nil, "vet"); code != 0 || !strings.Contains(out, "module vet") {
 		t.Fatalf("exit %d, output %s; want the module's vet", code, out)
@@ -157,7 +170,7 @@ func TestExtensionGameModuleTool(t *testing.T) {
 	path, env := goEnv(t, "off")
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"game/go.mod": "module github.com/nsgo-dev/game/packages/game\n\ngo 1.26\n",
+		"game/go.mod": "module github.com/nsgo-dev/game\n\ngo 1.26\n",
 		"game/cmd/game/main.go": `package main
 
 import ("fmt"; "os")
@@ -167,7 +180,7 @@ func main() {
 	os.Exit(3)
 }
 `,
-		"app/go.mod": "module example.com/app\n\ngo 1.26\n\nrequire github.com/nsgo-dev/game/packages/game v0.0.0\n\nreplace github.com/nsgo-dev/game/packages/game => ../game\n\ntool github.com/nsgo-dev/game/packages/game/cmd/game\n",
+		"app/go.mod": "module example.com/app\n\ngo 1.26\n\nrequire github.com/nsgo-dev/game v0.0.0\n\nreplace github.com/nsgo-dev/game => ../game\n\ntool github.com/nsgo-dev/game/cmd/game\n",
 	})
 	appDir := filepath.Join(root, "app")
 	out, code := runNsgo(t, appDir, path, env, "game", "check", "-v", ".")
@@ -175,7 +188,7 @@ func main() {
 		t.Fatalf("exit %d, output %s; want %q and exit 3", code, out, want)
 	}
 	out, _ = runNsgo(t, appDir, path, env, "help")
-	if want := "  nsgo game  go tool github.com/nsgo-dev/game/packages/game/cmd/game\n"; !strings.Contains(out, want) {
+	if want := "  nsgo game  go tool github.com/nsgo-dev/game/cmd/game\n"; !strings.Contains(out, want) {
 		t.Fatalf("the usage does not list game as a module tool extension:\n%s", out)
 	}
 	// Outside a module, game resolves as an ordinary extension: nsgo-game on PATH, else usage.
@@ -192,13 +205,13 @@ func main() {
 
 func TestToolCommandName(t *testing.T) {
 	for path, want := range map[string]string{
-		"github.com/nsgo-dev/game/packages/game/cmd/game": "game",
-		"example.com/game/v2":                             "game",
-		"example.com/game/v1":                             "v1",
-		"example.com/game/v0":                             "v0",
-		"example.com/v2x":                                 "v2x",
-		"v2":                                              "v2",
-		"demo":                                            "demo",
+		"github.com/nsgo-dev/game/cmd/game": "game",
+		"example.com/game/v2":               "game",
+		"example.com/game/v1":               "v1",
+		"example.com/game/v0":               "v0",
+		"example.com/v2x":                   "v2x",
+		"v2":                                "v2",
+		"demo":                              "demo",
 	} {
 		if got := toolCommandName(path); got != want {
 			t.Errorf("toolCommandName(%q) = %q, want %q", path, got, want)
