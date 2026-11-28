@@ -143,8 +143,10 @@ type Config struct {
 	Itch  ItchConfig  `yaml:"itch"`
 	// Mobile is the iOS and Android targets' shared configuration.
 	Mobile MobileConfig `yaml:"mobile"`
-	Sign   Signing      `yaml:"sign"`
-	Build  BuildConfig  `yaml:"build"`
+	// Resources is nsgo.yaml's resources section.
+	Resources ResourcesConfig `yaml:"resources"`
+	Sign      Signing         `yaml:"sign"`
+	Build     BuildConfig     `yaml:"build"`
 
 	idDefault  bool
 	allTargets bool
@@ -526,6 +528,15 @@ type ItchConfig struct {
 type MobileConfig struct {
 	ExcludeResources []string    `yaml:"exclude_resources"`
 	AssetPacks       []AssetPack `yaml:"asset_packs"`
+}
+
+// ResourcesConfig is nsgo.yaml's resources section.
+type ResourcesConfig struct {
+	// Allow names the paths inside resources/ a package ships although the
+	// rule leaves them out: a dotfile or dot-directory, or a file that looks
+	// like a credential. Each names it and, for a directory, everything under
+	// it, such as .well-known.
+	Allow []string `yaml:"allow"`
 }
 
 // AssetPack is one entry in mobile.asset_packs.

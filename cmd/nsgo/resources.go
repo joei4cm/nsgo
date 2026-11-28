@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"os"
@@ -82,9 +83,15 @@ func walkResources(p *project, f func(rel string, data []byte) error) error {
 func walkResourcesFiltered(p *project, excluded func(string) bool, f func(string, []byte) error) error {
 	src := p.resourceRoot()
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
-		if err := walkResourceDir(src, func(rel string, data []byte) error {
+		if err := walkResourceDir(src, func(rel string, isDir bool) bool {
+			return rel != "." && dotRel(rel) && !allowedBy(p.Resources.Allow, rel)
+		}, func(rel string, data []byte) error {
 			if rel == noticesName && p.thirdPartyNotices != "" {
 				return fmt.Errorf("resources/%s is reserved for generated license notices", noticesName)
+			}
+			skip, err := p.resourcesRule(rel, data)
+			if skip || err != nil {
+				return err
 			}
 			if excluded != nil && excluded(rel) {
 				return nil
@@ -100,9 +107,9 @@ func walkResourcesFiltered(p *project, excluded func(string) bool, f func(string
 	return nil
 }
 
-func walkResourceDir(src string, f func(rel string, data []byte) error) error {
+func walkResourceDir(src string, skip func(rel string, isDir bool) bool, f func(rel string, data []byte) error) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(src, path)
@@ -110,10 +117,92 @@ func walkResourceDir(src string, f func(rel string, data []byte) error) error {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if skip != nil && skip(rel, d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// A link's content ships under the link's name, even from outside
+		// the project, so a package takes no link.
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symbolic link, and a package ships no link: put the file itself in resources/, or its directory's files under a directory there", path)
+		}
+		if d.IsDir() {
+			return nil
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
 		return f(rel, data)
 	})
+}
+
+// credentialSuffixes are the name suffixes of private keys and key stores a
+// package refuses to ship.
+var credentialSuffixes = []string{".pem", ".key", ".p8", ".p12", ".pfx", ".jks", ".keystore"}
+
+// credentialNames are the names of credential files a package refuses to
+// ship, each with * for the rest of a name, as filepath.Match reads it.
+var credentialNames = []string{"id_rsa*", "id_ecdsa*", "id_ed25519*", "credentials.json", "service-account*.json"}
+
+// looksPrivate reports whether data starts a PEM block of a private key,
+// as "-----BEGIN OPENSSH PRIVATE KEY-----" starts one.
+func looksPrivate(data []byte) bool {
+	header, _, _ := bytes.Cut(bytes.TrimLeft(data, " \t\r\n"), []byte("\n"))
+	return bytes.HasPrefix(header, []byte("-----BEGIN")) && bytes.Contains(header, []byte("PRIVATE KEY-----"))
+}
+
+// dotRel reports whether a name of rel's path starts with a dot, as the
+// source tree's walk leaves dotfiles and dot-directories out.
+func dotRel(rel string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if strings.HasPrefix(part, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// allowedBy reports whether allow, nsgo.yaml's resources.allow, names rel:
+// each entry is a slash-separated path inside resources/, and names it and,
+// for a directory, everything under it.
+func allowedBy(allow []string, rel string) bool {
+	for _, a := range allow {
+		if a = strings.Trim(a, "/"); a != "" && (rel == a || strings.HasPrefix(rel, a+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// resourcesRule says what a package does with the resource rel, whose
+// content is data: the error refuses it, skip leaves it out without a
+// word. A package takes no file that looks like a credential, and leaves
+// out dotfiles and dot-directories, unless resources.allow names them —
+// on the web every resource is a URL anyone can fetch, so a secret in
+// resources/ would be public once the build is hosted.
+func (p *project) resourcesRule(rel string, data []byte) (skip bool, err error) {
+	if allowedBy(p.Resources.Allow, rel) {
+		return false, nil
+	}
+	if dotRel(rel) {
+		return true, nil
+	}
+	base := filepath.Base(rel)
+	for _, pattern := range credentialNames {
+		if ok, _ := filepath.Match(pattern, base); ok {
+			return false, fmt.Errorf("resources/%s looks like a credential, which a package refuses to ship: move the file out of resources/, or name it under nsgo.yaml's resources.allow", rel)
+		}
+	}
+	for _, suffix := range credentialSuffixes {
+		if strings.HasSuffix(base, suffix) {
+			return false, fmt.Errorf("resources/%s looks like a private key or key store, which a package refuses to ship: move the file out of resources/, or name it under nsgo.yaml's resources.allow", rel)
+		}
+	}
+	if looksPrivate(data) {
+		return false, fmt.Errorf("resources/%s starts a PEM private key, which a package refuses to ship: move the file out of resources/, or name it under nsgo.yaml's resources.allow", rel)
+	}
+	return false, nil
 }
